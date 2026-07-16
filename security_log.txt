@@ -1,0 +1,43 @@
+[2026-07-16 21:37:26] SERVER | user=- | Listening on 0.0.0.0:5000
+[2026-07-16 21:46:43] SERVER | user=- | Shutting down
+[2026-07-16 21:49:35] SERVER | user=- | Listening on 0.0.0.0:5000
+[2026-07-16 21:49:39] CONNECT | user=- | client_id=10.0.0.2:60844
+[2026-07-16 21:49:45] CONNECT | user=- | client_id=10.0.0.5:57760
+[2026-07-16 21:49:47] CONNECT | user=- | client_id=10.0.0.3:35976
+[2026-07-16 21:49:50] CONNECT | user=- | client_id=10.0.0.4:39998
+[2026-07-16 21:50:08] LOGIN_FAILED | user=joey | bad credentials
+[2026-07-16 21:50:32] LOGIN_SUCCESS | user=alice | client_id=10.0.0.4:39998
+[2026-07-16 21:52:36] SESSION_TIMEOUT | user=alice | client_id=10.0.0.4:39998
+[2026-07-16 22:04:20] LOGIN_FAILED | user=joey | bad credentials
+[2026-07-16 22:04:33] DISCONNECT | user=alice | client_id=10.0.0.4:39998
+[2026-07-16 22:05:27] LOGIN_FAILED | user=alice | bad credentials
+[2026-07-16 22:05:45] LOGIN_FAILED | user=alice | bad credentials
+[2026-07-16 22:05:55] LOGIN_SUCCESS | user=alice | client_id=10.0.0.3:35976
+[2026-07-16 22:07:19] DISCONNECT | user=- | client_id=10.0.0.5:57760
+[2026-07-16 22:07:58] SESSION_TIMEOUT | user=alice | client_id=10.0.0.3:35976
+[2026-07-16 22:08:12] DISCONNECT | user=alice | client_id=10.0.0.3:35976
+[2026-07-16 22:08:17] DISCONNECT | user=- | client_id=10.0.0.2:60844
+[2026-07-16 22:13:30] CONNECT | user=- | client_id=10.0.0.1:43242
+[2026-07-16 22:13:46] SERVER | user=- | Listening on 0.0.0.0:5000
+[2026-07-16 22:17:07] LOGIN_SUCCESS | user=alice | client_id=10.0.0.1:43242
+[2026-07-16 22:17:12] MSG | user=alice | len=5
+[2026-07-16 22:17:21] CONNECT | user=- | client_id=10.0.0.2:36308
+[2026-07-16 22:17:31] LOGIN_FAILED | user=bob | bad credentials
+[2026-07-16 22:17:46] LOGIN_FAILED | user=joey | bad credentials
+[2026-07-16 22:18:48] MSG | user=alice | len=2
+[2026-07-16 22:20:00] MSG | user=alice | len=5
+[2026-07-16 22:22:09] SESSION_TIMEOUT | user=alice | client_id=10.0.0.1:43242
+[2026-07-16 22:50:32] DISCONNECT | user=- | client_id=10.0.0.2:36308
+[2026-07-16 22:51:29] DISCONNECT | user=alice | client_id=10.0.0.1:43242
+[2026-07-16 22:52:23] SERVER | user=- | Shutting down
+[2026-07-16 22:52:27] SERVER | user=- | Shutting down
+[2026-07-16 22:58:24] SERVER | user=- | Listening on 0.0.0.0:5000
+[2026-07-16 22:58:29] CONNECT | user=- | client_id=10.0.0.5:55088
+[2026-07-16 22:59:25] LOGIN_FAILED | user=Alice | bad credentials
+[2026-07-16 23:00:39] LOGIN_FAILED | user=Alice | bad credentials
+[2026-07-16 23:08:36] LOGIN_FAILED | user=Alice | bad credentials
+[2026-07-16 23:08:52] LOGIN_SUCCESS | user=alice | client_id=10.0.0.5:55088
+[2026-07-16 23:08:58] MSG | user=alice | len=5
+[2026-07-16 23:09:04] MSG | user=alice | len=2
+[2026-07-16 23:10:08] LOGOUT | user=alice | client_id=10.0.0.5:55088
+[2026-07-16 23:40:35] DISCONNECT | user=- | client_id=10.0.0.5:55088
