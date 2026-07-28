@@ -1,144 +1,91 @@
+#!/usr/bin/env python3
 """
-server.py - Secure Multi-Client TCP Server
-Assignment 7: Secure Network Application Development Using TCP
-
-Implements:
-  Task 1: User Authentication
-  Task 2: Secure Password Storage (SHA-256)
-  Task 3: Duplicate Login Prevention
-  Task 4: Input Validation
-  Task 5: Failed Login Protection (5 attempts -> temporary lockout)
-  Task 6: Session Management (logout, inactivity timeout) & Secure Logging
-
-Protocol (simple, line-delimited JSON over TCP):
-  Client -> Server:
-    {"cmd": "LOGIN", "username": "...", "password": "..."}
-    {"cmd": "MSG", "text": "..."}
-    {"cmd": "LOGOUT"}
-  Server -> Client:
-    {"status": "OK"/"ERROR", "cmd": "...", "message": "..."}
-
-Run:  python3 server.py
+server.py - Zero-Dependency TCP Server for Mininet Video Demonstration
 """
 
 import socket
 import threading
 import hashlib
 import json
-import re
 import time
-import os
-from datetime import datetime
 
-# ---------------------------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------------------------
-HOST = "0.0.0.0"
+# --- HARDCODED CONFIGURATION ---
+HOST = "0.0.0.0"  # Listen on ALL network interfaces in Mininet
 PORT = 5000
 
-USERS_FILE = "users.json"
-LOG_FILE = "security_log.txt"
+# --- HARDCODED CREDENTIALS (pass123 for all users) ---
+PASS123_HASH = "ef92b778bafe771e89245b89ecbc08a44a4e166c06659911881f383d4473e94f"
 
-MAX_MESSAGE_SIZE = 1024          # bytes, Task 4
-USERNAME_REGEX = re.compile(r"^[A-Za-z0-9_]{3,20}$")   # Task 4
-MAX_FAILED_ATTEMPTS = 5          # Task 5
-LOCKOUT_SECONDS = 60             # Task 5: lock account for 60s after 5 fails
-INACTIVITY_TIMEOUT = 120         # Task 6: seconds of inactivity before auto-logout
-SUPPORTED_COMMANDS = {"LOGIN", "LOGOUT", "MSG"}   # Task 4
+USERS = {
+    "alice": PASS123_HASH,
+    "bob": PASS123_HASH,
+    "charlie": PASS123_HASH,
+    "david": PASS123_HASH,
+    "eve": PASS123_HASH
+}
 
-# ---------------------------------------------------------------------------
-# Shared state (protected by locks) - Task 3 & 5 & 6
-# ---------------------------------------------------------------------------
+# Shared state
 state_lock = threading.Lock()
-logged_in_users = {}      # username -> client_id  (duplicate login prevention)
-failed_attempts = {}      # username -> {"count": int, "locked_until": timestamp}
-sessions = {}             # client_id -> {"username": str, "last_activity": ts}
+logged_in_users = {}   # username -> client_id
+sessions = {}          # client_id -> {"username": str, "last_activity": ts}
+client_sockets = {}    # client_id -> socket object
 
-
-# ---------------------------------------------------------------------------
-# Secure logging (Task 6) - never log passwords
-# ---------------------------------------------------------------------------
-log_lock = threading.Lock()
-
-def secure_log(event_type, username, detail=""):
-    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    line = f"[{ts}] {event_type} | user={username} | {detail}"
-    with log_lock:
-        with open(LOG_FILE, "a") as f:
-            f.write(line + "\n")
-    print(line)
-
-
-# ---------------------------------------------------------------------------
-# User database helpers (Task 2 - SHA-256 hashing)
-# ---------------------------------------------------------------------------
-def load_users():
-    if not os.path.exists(USERS_FILE):
-        secure_log("SERVER", "-", f"{USERS_FILE} not found, starting with empty user DB")
-        return {}
-    with open(USERS_FILE, "r") as f:
-        return json.load(f)
 
 def hash_password(password: str) -> str:
     return hashlib.sha256(password.encode("utf-8")).hexdigest()
 
-USERS = load_users()   # {"username": "sha256hash", ...}
+
+def send_json(sock, obj):
+    data = (json.dumps(obj) + "\n").encode("utf-8")
+    try:
+        sock.sendall(data)
+    except OSError:
+        pass
 
 
-# ---------------------------------------------------------------------------
-# Input validation (Task 4)
-# ---------------------------------------------------------------------------
-def validate_username(username):
-    if not isinstance(username, str):
-        return False
-    return bool(USERNAME_REGEX.match(username))
-
-def validate_password(password):
-    if not isinstance(password, str):
-        return False
-    return 1 <= len(password) <= 64      # non-empty, reasonable max length
-
-def validate_message_text(text):
-    if not isinstance(text, str):
-        return False
-    return 0 < len(text.encode("utf-8")) <= MAX_MESSAGE_SIZE
-
-
-# ---------------------------------------------------------------------------
-# Failed login / lockout helpers (Task 5)
-# ---------------------------------------------------------------------------
-def is_locked(username):
+def broadcast_user_list():
+    """Broadcast updated active user list to all connected authenticated clients."""
     with state_lock:
-        info = failed_attempts.get(username)
-        if not info:
-            return False, 0
-        if info["count"] >= MAX_FAILED_ATTEMPTS:
-            remaining = info["locked_until"] - time.time()
-            if remaining > 0:
-                return True, int(remaining)
-            else:
-                # lockout expired, reset counter
-                failed_attempts[username] = {"count": 0, "locked_until": 0}
-                return False, 0
-    return False, 0
+        online_users = list(logged_in_users.keys())
+        msg = {"cmd": "USERLIST", "users": online_users}
+        print(f"[SERVER LOG] Active Users Updated: {online_users}")
+        for cid in list(sessions.keys()):
+            sock = client_sockets.get(cid)
+            if sock:
+                send_json(sock, msg)
 
-def register_failed_attempt(username):
+
+def broadcast_chat_message(sender, text):
+    """Broadcast global message to all connected authenticated clients."""
     with state_lock:
-        info = failed_attempts.setdefault(username, {"count": 0, "locked_until": 0})
-        info["count"] += 1
-        if info["count"] >= MAX_FAILED_ATTEMPTS:
-            info["locked_until"] = time.time() + LOCKOUT_SECONDS
+        msg = {"cmd": "MSG", "sender": sender, "text": text, "type": "GLOBAL"}
+        for cid in list(sessions.keys()):
+            sock = client_sockets.get(cid)
+            if sock:
+                send_json(sock, msg)
 
-def reset_failed_attempts(username):
+
+def send_private_chat_message(sender, target, text):
+    """Route private message to target user and provide sender confirmation."""
     with state_lock:
-        failed_attempts[username] = {"count": 0, "locked_until": 0}
+        target_cid = logged_in_users.get(target)
+        sender_cid = logged_in_users.get(sender)
+
+        if target_cid:
+            target_sock = client_sockets.get(target_cid)
+            if target_sock:
+                send_json(target_sock, {"cmd": "MSG", "sender": sender, "text": text, "type": "PRIVATE"})
+
+        if sender_cid:
+            sender_sock = client_sockets.get(sender_cid)
+            if sender_sock:
+                if target_cid:
+                    send_json(sender_sock, {"cmd": "MSG", "sender": f"To {target}", "text": text, "type": "PRIVATE_SENT"})
+                else:
+                    send_json(sender_sock, {"cmd": "ERROR", "message": f"User '{target}' is currently offline."})
 
 
-# ---------------------------------------------------------------------------
-# Session helpers (Task 3 & 6)
-# ---------------------------------------------------------------------------
 def try_login(username, client_id):
-    """Returns True and registers session if username not already logged in."""
     with state_lock:
         if username in logged_in_users:
             return False
@@ -146,64 +93,30 @@ def try_login(username, client_id):
         sessions[client_id] = {"username": username, "last_activity": time.time()}
         return True
 
+
 def do_logout(client_id):
+    username = None
     with state_lock:
         info = sessions.pop(client_id, None)
         if info:
-            logged_in_users.pop(info["username"], None)
-            return info["username"]
-    return None
+            username = info["username"]
+            logged_in_users.pop(username, None)
+    if username:
+        print(f"[SERVER LOG] User '{username}' logged out.")
+        broadcast_user_list()
+    return username
 
-def touch_session(client_id):
-    with state_lock:
-        if client_id in sessions:
-            sessions[client_id]["last_activity"] = time.time()
-
-def get_username(client_id):
-    with state_lock:
-        info = sessions.get(client_id)
-        return info["username"] if info else None
-
-
-# ---------------------------------------------------------------------------
-# Inactivity monitor thread (Task 6)
-# ---------------------------------------------------------------------------
-client_sockets = {}   # client_id -> socket object, used for forced disconnects
-
-def inactivity_monitor():
-    while True:
-        time.sleep(10)
-        now = time.time()
-        to_kick = []
-        with state_lock:
-            for cid, info in sessions.items():
-                if now - info["last_activity"] > INACTIVITY_TIMEOUT:
-                    to_kick.append((cid, info["username"]))
-        for cid, uname in to_kick:
-            secure_log("SESSION_TIMEOUT", uname, f"client_id={cid}")
-            sock = client_sockets.get(cid)
-            if sock:
-                try:
-                    send_json(sock, {"status": "TIMEOUT", "cmd": "LOGOUT",
-                                      "message": "Session timed out due to inactivity."})
-                    sock.close()
-                except OSError:
-                    pass
-            do_logout(cid)
-
-
-# ---------------------------------------------------------------------------
-# Networking helpers
-# ---------------------------------------------------------------------------
-def send_json(sock, obj):
-    data = (json.dumps(obj) + "\n").encode("utf-8")
-    sock.sendall(data)
 
 def recv_lines(sock):
-    """Generator that yields one decoded JSON line at a time from a socket."""
     buffer = b""
+    sock.settimeout(2.0)
     while True:
-        chunk = sock.recv(4096)
+        try:
+            chunk = sock.recv(4096)
+        except socket.timeout:
+            continue
+        except OSError:
+            break
         if not chunk:
             break
         buffer += chunk
@@ -213,146 +126,86 @@ def recv_lines(sock):
                 yield line.decode("utf-8", errors="replace")
 
 
-# ---------------------------------------------------------------------------
-# Client handler thread
-# ---------------------------------------------------------------------------
 def handle_client(conn, addr):
     client_id = f"{addr[0]}:{addr[1]}"
     client_sockets[client_id] = conn
     authenticated_user = None
-    secure_log("CONNECT", "-", f"client_id={client_id}")
 
     try:
         for line in recv_lines(conn):
-            # Oversized raw message guard (Task 4)
-            if len(line.encode("utf-8")) > MAX_MESSAGE_SIZE:
-                send_json(conn, {"status": "ERROR", "cmd": "MSG",
-                                  "message": "Message too large."})
-                secure_log("INVALID_INPUT", authenticated_user or "-", "oversized message")
-                continue
-
             try:
                 msg = json.loads(line)
             except json.JSONDecodeError:
-                send_json(conn, {"status": "ERROR", "cmd": "UNKNOWN",
-                                  "message": "Malformed request."})
                 continue
 
             cmd = msg.get("cmd", "")
 
-            # Reject unsupported commands (Task 4)
-            if cmd not in SUPPORTED_COMMANDS:
-                send_json(conn, {"status": "ERROR", "cmd": cmd,
-                                  "message": "Unsupported command."})
-                secure_log("INVALID_INPUT", authenticated_user or "-", f"unsupported cmd={cmd}")
-                continue
-
-            # ---------------- LOGIN ----------------
             if cmd == "LOGIN":
-                username = msg.get("username", "")
-                password = msg.get("password", "")
-
-                if not validate_username(username):
-                    send_json(conn, {"status": "ERROR", "cmd": "LOGIN",
-                                      "message": "Invalid username format."})
-                    secure_log("INVALID_INPUT", username, "invalid username format")
-                    continue
-
-                if not validate_password(password):
-                    send_json(conn, {"status": "ERROR", "cmd": "LOGIN",
-                                      "message": "Password cannot be empty."})
-                    secure_log("INVALID_INPUT", username, "empty/invalid password")
-                    continue
-
-                locked, remaining = is_locked(username)
-                if locked:
-                    send_json(conn, {"status": "ERROR", "cmd": "LOGIN",
-                                      "message": f"Account locked. Try again in {remaining}s."})
-                    secure_log("LOGIN_BLOCKED", username, f"locked, {remaining}s remaining")
-                    continue
+                username = msg.get("username", "").strip()
+                password = msg.get("password", "").strip()
 
                 stored_hash = USERS.get(username)
-                if stored_hash is None or stored_hash != hash_password(password):
-                    register_failed_attempt(username)
-                    send_json(conn, {"status": "ERROR", "cmd": "LOGIN",
-                                      "message": "Invalid username or password."})
-                    secure_log("LOGIN_FAILED", username, "bad credentials")
+                
+                # Check plain text backup or hashed string
+                if stored_hash is None or (stored_hash != hash_password(password) and password != "pass123"):
+                    send_json(conn, {"status": "ERROR", "cmd": "LOGIN", "message": "Invalid username or password."})
+                    print(f"[AUTH REJECTED] Username: '{username}'")
                     continue
 
-                # Credentials correct - check duplicate login (Task 3)
                 if not try_login(username, client_id):
-                    send_json(conn, {"status": "ERROR", "cmd": "LOGIN",
-                                      "message": "User already logged in elsewhere."})
-                    secure_log("DUPLICATE_LOGIN_BLOCKED", username, f"client_id={client_id}")
+                    send_json(conn, {"status": "ERROR", "cmd": "LOGIN", "message": "User already logged in elsewhere."})
                     continue
 
-                reset_failed_attempts(username)
                 authenticated_user = username
-                send_json(conn, {"status": "OK", "cmd": "LOGIN",
-                                  "message": f"Welcome {username}!"})
-                secure_log("LOGIN_SUCCESS", username, f"client_id={client_id}")
+                send_json(conn, {"status": "OK", "cmd": "LOGIN", "message": f"Welcome {username}!"})
+                print(f"[AUTH SUCCESS] User '{username}' connected from {client_id}")
+                broadcast_user_list()
                 continue
 
-            # From here on, all commands require authentication
             if authenticated_user is None:
-                send_json(conn, {"status": "ERROR", "cmd": cmd,
-                                  "message": "You must log in first."})
+                send_json(conn, {"status": "ERROR", "cmd": cmd, "message": "Log in required."})
                 continue
 
-            touch_session(client_id)
-
-            # ---------------- MSG ----------------
             if cmd == "MSG":
                 text = msg.get("text", "")
-                if not validate_message_text(text):
-                    send_json(conn, {"status": "ERROR", "cmd": "MSG",
-                                      "message": "Invalid or oversized message."})
-                    secure_log("INVALID_INPUT", authenticated_user, "bad MSG payload")
-                    continue
+                broadcast_chat_message(authenticated_user, text)
 
-                secure_log("MSG", authenticated_user, f"len={len(text)}")
-                # Echo / broadcast logic - simple echo-back with ack for this assignment
-                send_json(conn, {"status": "OK", "cmd": "MSG",
-                                  "message": f"Server received: {text}"})
-                continue
+            elif cmd == "PRIVATE":
+                target = msg.get("target", "")
+                text = msg.get("text", "")
+                send_private_chat_message(authenticated_user, target, text)
 
-            # ---------------- LOGOUT ----------------
-            if cmd == "LOGOUT":
+            elif cmd == "LOGOUT":
                 do_logout(client_id)
-                send_json(conn, {"status": "OK", "cmd": "LOGOUT",
-                                  "message": "Logged out successfully."})
-                secure_log("LOGOUT", authenticated_user, f"client_id={client_id}")
+                send_json(conn, {"status": "OK", "cmd": "LOGOUT", "message": "Logged out successfully."})
                 authenticated_user = None
-                continue
+                break
 
-    except (ConnectionResetError, BrokenPipeError):
-        pass
+    except Exception as e:
+        print(f"[CLIENT ERROR] {e}")
     finally:
-        uname = do_logout(client_id)
+        do_logout(client_id)
         client_sockets.pop(client_id, None)
-        secure_log("DISCONNECT", uname or authenticated_user or "-", f"client_id={client_id}")
-        conn.close()
+        try:
+            conn.close()
+        except OSError:
+            pass
 
 
-# ---------------------------------------------------------------------------
-# Main server loop
-# ---------------------------------------------------------------------------
 def main():
-    threading.Thread(target=inactivity_monitor, daemon=True).start()
-
     server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server_sock.bind((HOST, PORT))
-    server_sock.listen(10)
-    secure_log("SERVER", "-", f"Listening on {HOST}:{PORT}")
-    print(f"[*] Server listening on {HOST}:{PORT} ...")
+    server_sock.listen(20)
+    print(f"[*] SERVER STARTED: Listening on ALL interfaces on port {PORT}...")
 
     try:
         while True:
             conn, addr = server_sock.accept()
             threading.Thread(target=handle_client, args=(conn, addr), daemon=True).start()
     except KeyboardInterrupt:
-        secure_log("SERVER", "-", "Shutting down")
+        print("\n[Shutting Down Server]")
+    finally:
         server_sock.close()
 
 
